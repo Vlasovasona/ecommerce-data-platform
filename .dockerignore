@@ -1,0 +1,4 @@
+.git
+.env
+**/kaggle.json
+**/__pycache__

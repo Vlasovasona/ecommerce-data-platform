@@ -1,0 +1,204 @@
+x-airflow: &airflow
+  image: ecommerce-airflow:3.1.7
+  build:
+    context: .
+    dockerfile: docker/airflow/Dockerfile
+  environment: &airflow-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'false'
+    AIRFLOW__CORE__SIMPLE_AUTH_MANAGER_ALL_ADMINS: 'true'
+    AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-ui:8080/execution/
+    AIRFLOW__CORE__PARALLELISM: '4'
+    AIRFLOW__API_AUTH__JWT_SECRET: local-olist-lab3-development-jwt-used-only-in-docker-compose-network
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+  volumes:
+    - airflow-logs:/opt/airflow/logs
+
+x-catalog: &catalog
+  image: quay.io/lakekeeper/catalog:v0.11.2
+  environment:
+    LAKEKEEPER__PG_DATABASE_URL_READ: postgresql://airflow:airflow@postgres/iceberg
+    LAKEKEEPER__PG_DATABASE_URL_WRITE: postgresql://airflow:airflow@postgres/iceberg
+    LAKEKEEPER__PG_ENCRYPTION_KEY: olist-local-lakekeeper-encryption
+    LAKEKEEPER__AUTHZ_BACKEND: allowall
+
+x-kafka-client: &kafka-client
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  KAFKA_TOPIC: olist.transactions.v1
+
+x-s3-client: &s3-client
+  AWS_ACCESS_KEY_ID: olist-local
+  AWS_SECRET_ACCESS_KEY: olist-local-seaweedfs
+  AWS_REGION: us-east-1
+
+services:
+  postgres:
+    image: postgres:17.9-alpine
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./docker/iceberg/create-database.sql:/docker-entrypoint-initdb.d/iceberg.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h localhost -U airflow -d airflow"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  airflow-init:
+    <<: *airflow
+    command: ["airflow", "db", "migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  airflow-ui:
+    <<: *airflow
+    command: ["airflow", "api-server"]
+    ports:
+      - "127.0.0.1:${AIRFLOW_PORT:-8080}:8080"
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "http://localhost:8080/api/v2/monitor/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+
+  airflow-dag-processor:
+    <<: *airflow
+    command: ["airflow", "dag-processor"]
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  airflow-scheduler:
+    <<: *airflow
+    command: ["airflow", "scheduler"]
+    environment:
+      <<: [*airflow-env, *kafka-client]
+      OLIST_SNAPSHOT_DIR: /opt/airflow/snapshots
+      KAGGLE_API_TOKEN: ${KAGGLE_API_TOKEN:-}
+      KAGGLE_USERNAME: ${KAGGLE_USERNAME:-}
+      KAGGLE_KEY: ${KAGGLE_KEY:-}
+    volumes:
+      - airflow-logs:/opt/airflow/logs
+      - olist-snapshots:/opt/airflow/snapshots
+    depends_on:
+      airflow-ui:
+        condition: service_healthy
+      kafka-init:
+        condition: service_completed_successfully
+
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_LOG_RETENTION_HOURS: 72
+      KAFKA_LOG_MESSAGE_TIMESTAMP_TYPE: LogAppendTime
+      KAFKA_AUTO_CREATE_TOPICS_ENABLE: 'false'
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ["CMD", "/opt/kafka/bin/kafka-topics.sh", "--bootstrap-server", "kafka:9092", "--list"]
+      interval: 7s
+      timeout: 10s
+      retries: 30
+
+  kafka-init:
+    image: apache/kafka:3.9.1
+    environment: *kafka-client
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - >
+        /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$$KAFKA_BOOTSTRAP_SERVERS"
+        --create --if-not-exists --topic "$$KAFKA_TOPIC" --partitions 1 --replication-factor 1
+    depends_on:
+      kafka:
+        condition: service_healthy
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.57
+    command: ["mini", "-dir=/data", "-ip.bind=0.0.0.0"]
+    environment:
+      <<: *s3-client
+      S3_BUCKET: warehouse
+    volumes:
+      - seaweed-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://localhost:9333/cluster/status && nc -z localhost 8333"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  iceberg-migrate:
+    <<: *catalog
+    command: ["migrate"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  iceberg:
+    <<: *catalog
+    command: ["serve"]
+    depends_on:
+      iceberg-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/home/nonroot/lakekeeper", "healthcheck"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+
+  iceberg-init:
+    image: python:3.12-slim
+    command: ["python", "/opt/bootstrap.py"]
+    environment: *s3-client
+    volumes:
+      - ./docker/iceberg/bootstrap.py:/opt/bootstrap.py:ro
+    depends_on:
+      iceberg:
+        condition: service_healthy
+      seaweedfs:
+        condition: service_healthy
+
+  spark:
+    build:
+      context: .
+      dockerfile: docker/spark/Dockerfile
+    command: ["/opt/spark/bin/spark-submit", "/opt/pipeline/bronze.py"]
+    restart: on-failure
+    environment:
+      <<: [*kafka-client, *s3-client]
+      BRONZE_CHECKPOINT: /var/lib/spark/checkpoints/olist-events-v1
+    volumes:
+      - spark-checkpoints:/var/lib/spark/checkpoints
+    ports:
+      - "127.0.0.1:${SPARK_UI_PORT:-4040}:4040"
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+      iceberg-init:
+        condition: service_completed_successfully
+
+volumes:
+  postgres-data:
+  airflow-logs:
+  olist-snapshots:
+  kafka-data:
+  seaweed-data:
+  spark-checkpoints:
