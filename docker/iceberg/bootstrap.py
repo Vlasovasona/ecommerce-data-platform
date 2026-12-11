@@ -20,7 +20,9 @@ def request(path, payload=None):
 try:
     request("/management/v1/bootstrap", {"accept-terms-of-use": True})
 except HTTPError as error:
-    if error.code != 409:  # Already bootstrapped.
+    if error.code != 400:
+        raise
+    if json.load(error).get("error", {}).get("type") != "CatalogAlreadyBootstrapped":
         raise
 
 # The REST config route resolves the same warehouse identifier used by Spark.
