@@ -1,3 +1,5 @@
+'''Превратить строки таблиц в события, которые можно хранить в хранилище событий.'''
+
 import csv
 import hashlib
 import json
@@ -19,6 +21,7 @@ def utc_timestamp(value: str) -> datetime:
 
 @dataclass(frozen=True, slots=True)
 class Event:
+    ''' Общий класс для всех событий, которые будут публиковаться в хранилище событий. '''
     event_id: str
     order_id: str
     event_type: str

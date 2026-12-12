@@ -1,3 +1,5 @@
+''' Получить и сохранить снимок датасета Olist в хранилище S3. '''
+
 from hashlib import file_digest
 from pathlib import Path
 from contextlib import closing, contextmanager
@@ -24,6 +26,7 @@ CSV_FILES = (
 
 
 class ArchiveSource(Protocol):
+    ''' Контракт источника архива датасета Olist. '''
     def download(self, dataset: str, destination: Path) -> Path:
         """Загрузка датасета в виде ZIP-архива в указанную директорию назначения и возврат пути к архиву."""
         ...

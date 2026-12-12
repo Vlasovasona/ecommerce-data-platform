@@ -1,3 +1,5 @@
+''' Прочитать события из Kafka и записать их в таблицу Bronze. '''
+
 import os
 
 from pyspark.sql import DataFrame, SparkSession, Window
@@ -27,7 +29,7 @@ def create_bronze_table(spark: SparkSession) -> None:
             kafka_partition INT NOT NULL,
             kafka_offset BIGINT NOT NULL,
             kafka_key BINARY,
-            raw_value BINARY
+            raw_value BINARY -- for debugging, not used in production
         )
         USING iceberg
         TBLPROPERTIES ('format-version' = '2', 'write.format.default' = 'parquet')
