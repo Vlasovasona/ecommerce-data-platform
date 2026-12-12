@@ -1,7 +1,6 @@
 import logging
 import os
 from datetime import timedelta
-from pathlib import Path
 
 from airflow.sdk import DAG, Param, get_current_context, task
 
@@ -13,11 +12,12 @@ from olist_pipeline.replay import replay
 @task(retries=1, retry_delay=timedelta(seconds=30))
 def publish_events() -> int:
     params = get_current_context()["params"]
-    store = SnapshotStore(Path(os.environ["OLIST_SNAPSHOT_DIR"]))
-    snapshot = store.resolve(params["snapshot_id"] or "")
+    store = SnapshotStore.from_environment()
+    snapshot_id = params["snapshot_id"] or ""
     publisher = KafkaPublisher(os.environ["KAFKA_BOOTSTRAP_SERVERS"], os.environ["KAFKA_TOPIC"])
-    published = replay(snapshot, publisher, params["speed"], params["max_orders"])
-    logging.info("Acknowledged by Kafka: %s events from snapshot %s", published, snapshot.name)
+    with store.open(snapshot_id) as snapshot:
+        published = replay(snapshot, publisher, params["speed"], params["max_orders"])
+    logging.info("Acknowledged by Kafka: %s events from snapshot %s", published, snapshot_id)
     return published
 
 

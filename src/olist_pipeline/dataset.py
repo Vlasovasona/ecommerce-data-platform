@@ -1,9 +1,10 @@
 from hashlib import file_digest
 from pathlib import Path
-from shutil import copyfileobj
+from contextlib import closing, contextmanager
 from tempfile import TemporaryDirectory
 from typing import Protocol
-from zipfile import ZipFile
+from zipfile import Path as ZipPath, ZipFile
+import os
 import re
 import subprocess
 
@@ -24,7 +25,7 @@ CSV_FILES = (
 
 class ArchiveSource(Protocol):
     def download(self, dataset: str, destination: Path) -> Path:
-        """Download a dataset archive to destination and return its path."""
+        """Загрузка датасета в виде ZIP-архива в указанную директорию назначения и возврат пути к архиву."""
         ...
 
 
@@ -39,41 +40,67 @@ class KaggleSource:
 
 
 class SnapshotStore:
-    def __init__(self, directory: Path):
-        self.directory = directory
+    def __init__(self, client, bucket: str, prefix: str):
+        self.client = client
+        self.bucket = bucket
+        self.prefix = prefix.strip("/")
 
-    def resolve(self, snapshot_id: str) -> Path:
+    @classmethod
+    def from_environment(cls):
+        import boto3
+        from botocore.config import Config
+
+        client = boto3.client(
+            "s3",
+            endpoint_url=os.environ["OLIST_S3_ENDPOINT"],
+            config=Config(s3={"addressing_style": "path"}),
+        )
+        return cls(client, os.environ["OLIST_S3_BUCKET"], os.environ["OLIST_S3_PREFIX"])
+
+    def key(self, snapshot_id: str) -> str:
         if not re.fullmatch(r"[0-9a-f]{64}", snapshot_id):
             raise ValueError("Expected a SHA-256 snapshot_id")
-        snapshot = self.directory / snapshot_id
-        if not all((snapshot / name).is_file() for name in CSV_FILES):
-            raise FileNotFoundError(f"Incomplete or missing Olist snapshot: {snapshot_id}")
-        return snapshot
+        return f"{self.prefix}/{snapshot_id}/brazilian-ecommerce.zip"
 
-    def save(self, archive: Path, workspace: Path) -> str:
+    def save(self, archive: Path) -> str:
+        with ZipFile(archive) as zipped:
+            for name in CSV_FILES:
+                zipped.getinfo(name)
+            corrupt = zipped.testzip()
+            if corrupt is not None:
+                raise ValueError(f"Corrupt ZIP entry: {corrupt}")
+
         with archive.open("rb") as stream:
             snapshot_id = file_digest(stream, "sha256").hexdigest()
-
-        target = self.directory / snapshot_id
-        if not target.exists():
-            staging = workspace / "csv"
-            staging.mkdir()
-            with ZipFile(archive) as zipped:
-                for name in CSV_FILES:
-                    with zipped.open(name) as source, (staging / name).open("wb") as output:
-                        copyfileobj(source, output)
+            stream.seek(0)
             try:
-                staging.rename(target)
-            except OSError:
-                # Another task may have published the same content while we extracted it.
-                if not target.exists():
+                self.client.put_object(
+                    Bucket=self.bucket,
+                    Key=self.key(snapshot_id),
+                    Body=stream,
+                    ContentType="application/zip",
+                    IfNoneMatch="*",
+                )
+            except self.client.exceptions.ClientError as error:
+                if error.response["ResponseMetadata"]["HTTPStatusCode"] != 412:
                     raise
-        self.resolve(snapshot_id)
         return snapshot_id
+
+    @contextmanager
+    def open(self, snapshot_id: str):
+        response = self.client.get_object(Bucket=self.bucket, Key=self.key(snapshot_id))
+        with closing(response["Body"]) as body, TemporaryDirectory() as directory:
+            archive = Path(directory) / "snapshot.zip"
+            with archive.open("wb") as output:
+                for chunk in body.iter_chunks(chunk_size=1024 * 1024):
+                    output.write(chunk)
+            with archive.open("rb") as stream:
+                if file_digest(stream, "sha256").hexdigest() != snapshot_id:
+                    raise ValueError(f"Snapshot SHA-256 mismatch: {snapshot_id}")
+            with ZipFile(archive) as zipped:
+                yield ZipPath(zipped)
 
 
 def fetch_snapshot(source: ArchiveSource, store: SnapshotStore, dataset: str = DATASET) -> str:
-    store.directory.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=store.directory) as workspace:
-        temporary = Path(workspace)
-        return store.save(source.download(dataset, temporary), temporary)
+    with TemporaryDirectory() as workspace:
+        return store.save(source.download(dataset, Path(workspace)))

@@ -1,7 +1,5 @@
 import logging
-import os
 from datetime import timedelta
-from pathlib import Path
 
 from airflow.providers.standard.operators.trigger_dagrun import TriggerDagRunOperator
 from airflow.sdk import DAG, Param, task
@@ -11,9 +9,10 @@ from olist_pipeline.dataset import KaggleSource, SnapshotStore, fetch_snapshot
 
 @task(retries=1, retry_delay=timedelta(seconds=30))
 def download() -> str:
-    store = SnapshotStore(Path(os.environ["OLIST_SNAPSHOT_DIR"]))
+    store = SnapshotStore.from_environment()
     snapshot_id = fetch_snapshot(KaggleSource(), store)
-    logging.info("Published Olist snapshot %s", snapshot_id)
+    logging.info("Published Olist snapshot %s at s3://%s/%s",
+                 snapshot_id, store.bucket, store.key(snapshot_id))
     return snapshot_id
 
 

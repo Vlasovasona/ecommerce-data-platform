@@ -1,6 +1,7 @@
 import math
 import time
 from pathlib import Path
+from zipfile import Path as ZipPath
 from typing import Protocol
 
 from olist_pipeline.events import build_timeline
@@ -16,7 +17,7 @@ class Publisher(Protocol):
 
 
 def replay(
-    snapshot: Path, publisher: Publisher, speed: float, max_orders: int = 0,
+    snapshot: Path | ZipPath, publisher: Publisher, speed: float, max_orders: int = 0,
     *, monotonic=time.monotonic, sleep=time.sleep,
 ) -> int:
     if not math.isfinite(speed) or speed <= 0 or max_orders < 0:

@@ -80,16 +80,19 @@ services:
     <<: *airflow
     command: ["airflow", "scheduler"]
     environment:
-      <<: [*airflow-env, *kafka-client]
-      OLIST_SNAPSHOT_DIR: /opt/airflow/snapshots
+      <<: [*airflow-env, *kafka-client, *s3-client]
+      OLIST_S3_ENDPOINT: http://seaweedfs:8333
+      OLIST_S3_BUCKET: warehouse
+      OLIST_S3_PREFIX: raw/olist
       KAGGLE_API_TOKEN: ${KAGGLE_API_TOKEN:-}
       KAGGLE_USERNAME: ${KAGGLE_USERNAME:-}
       KAGGLE_KEY: ${KAGGLE_KEY:-}
     volumes:
       - airflow-logs:/opt/airflow/logs
-      - olist-snapshots:/opt/airflow/snapshots
     depends_on:
       airflow-ui:
+        condition: service_healthy
+      seaweedfs:
         condition: service_healthy
       kafka-init:
         condition: service_completed_successfully
@@ -198,7 +201,6 @@ services:
 volumes:
   postgres-data:
   airflow-logs:
-  olist-snapshots:
   kafka-data:
   seaweed-data:
   spark-checkpoints:

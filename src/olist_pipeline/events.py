@@ -5,6 +5,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from zipfile import Path as ZipPath
 from zoneinfo import ZoneInfo
 
 from olist_pipeline.dataset import ITEMS, ORDERS, PAYMENTS, REVIEWS
@@ -85,12 +86,12 @@ EVENT_ORDER = {
 }
 
 
-def csv_rows(path: Path) -> Iterator[dict[str, str]]:
+def csv_rows(path: Path | ZipPath) -> Iterator[dict[str, str]]:
     with path.open(newline="", encoding="utf-8-sig") as stream:
         yield from csv.DictReader(stream)
 
 
-def build_timeline(snapshot: Path, max_orders: int = 0) -> list[Event]:
+def build_timeline(snapshot: Path | ZipPath, max_orders: int = 0) -> list[Event]:
     orders = sorted(
         csv_rows(snapshot / ORDERS),
         key=lambda row: (row["order_purchase_timestamp"], row["order_id"]),
